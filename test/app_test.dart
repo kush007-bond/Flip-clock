@@ -8,8 +8,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUpAll(() async {
-    final bytes = File('assets/fonts/BebasNeue-Regular.ttf').readAsBytesSync();
-    await (FontLoader('Bebas')..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+    for (final (family, file) in [
+      ('Bebas', 'BebasNeue'),
+      ('Anton', 'Anton'),
+      ('ShareTechMono', 'ShareTechMono'),
+      ('RubikMonoOne', 'RubikMonoOne'),
+      ('DMSerif', 'DMSerifDisplay'),
+    ]) {
+      final bytes = File('assets/fonts/$file-Regular.ttf').readAsBytesSync();
+      await (FontLoader(family)..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+    }
   });
 
   test('stepFive snaps to multiples of 5 and clamps', () {
@@ -25,12 +33,18 @@ void main() {
     tester.view.physicalSize = const Size(1600, 720);
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
+    tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+      batteryChannel,
+      MockStreamHandler.inline(onListen: (_, sink) => sink.success({'level': 80, 'charging': false})),
+    );
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     await tester.pumpWidget(FlipClockApp(prefs: prefs));
     await tester.pump();
 
-    // Center = clock.
+    // Center = clock, with live battery from the platform stream.
+    await tester.pump();
+    expect(find.text('80%'), findsOneWidget);
     expect(find.text('STOPWATCH'), findsNothing);
     expect(find.text('POMODORO'), findsNothing);
 
@@ -53,6 +67,12 @@ void main() {
     await tester.pump();
     expect(prefs.getInt('theme'), 2);
 
+    // Pick a font.
+    await tester.ensureVisible(find.byTooltip('Mono'));
+    await tester.tap(find.byTooltip('Mono'));
+    await tester.pump();
+    expect(prefs.getInt('font'), 2);
+
     await tester.tapAt(const Offset(10, 10)); // dismiss
     await settle(tester);
     expect(find.text('30'), findsWidgets);
@@ -72,3 +92,4 @@ Future<void> settle(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
+

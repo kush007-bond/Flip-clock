@@ -20,6 +20,24 @@ const themes = <ClockTheme>[
   (name: 'Ember', bg: Color(0xFF120405), card: Color(0xFF2A0D10), digit: Color(0xFFFF7A6E), label: Color(0xFF94504A)),
 ];
 
+// null family = system Roboto. scale/dy are calibration knobs (em units): fonts differ in digit
+// height and in where digits sit inside the line box, and the split line must cut them in half.
+typedef ClockFont = ({String name, String? family, double scale, double dy});
+
+const fonts = <ClockFont>[
+  (name: 'Bebas', family: 'Bebas', scale: 1.33, dy: 0.12),
+  (name: 'Anton', family: 'Anton', scale: 1.09, dy: 0.15),
+  (name: 'Mono', family: 'ShareTechMono', scale: 1.35, dy: 0.07),
+  (name: 'Rubik', family: 'RubikMonoOne', scale: 1.75, dy: 0.08),
+  (name: 'Serif', family: 'DMSerif', scale: 1.43, dy: 0.08),
+  (name: 'System', family: null, scale: 1.32, dy: 0.065),
+];
+
+typedef Battery = ({int level, bool charging});
+
+/// Fed by MainActivity.kt: {level: 0-100, charging: bool} on every battery change.
+const batteryChannel = EventChannel('flipclock/battery');
+
 /// Next/previous multiple of 5 from [v], clamped to [5, max]. 26 +5 -> 30, 26 -5 -> 25.
 int stepFive(int v, int dir, int max) => (dir > 0 ? (v ~/ 5 + 1) * 5 : ((v - 1) ~/ 5) * 5).clamp(5, max);
 
@@ -59,11 +77,15 @@ class _HomeState extends State<Home> {
   bool _pomRunning = false, _pomBreak = false;
   DateTime _pomEnd = DateTime.now();
   late Duration _pomLeft = _phaseLen; // only read while paused
+  Battery? _battery;
+  StreamSubscription<dynamic>? _batterySub;
 
   SharedPreferences get _p => widget.prefs;
   bool get _h24 => _p.getBool('h24') ?? false;
   bool get _showDate => _p.getBool('date') ?? true;
   bool get _showSec => _p.getBool('sec') ?? true;
+  bool get _showBattery => _p.getBool('battery') ?? true;
+  ClockFont get _font => fonts[(_p.getInt('font') ?? 0).clamp(0, fonts.length - 1)];
   int get _focusMin => _p.getInt('focus') ?? 25;
   int get _breakMin => _p.getInt('break') ?? 5;
   ClockTheme get _th => themes[(_p.getInt('theme') ?? 0).clamp(0, themes.length - 1)];
@@ -75,11 +97,19 @@ class _HomeState extends State<Home> {
     super.initState();
     // ponytail: one 200ms ticker drives all three pages; per-page timers if battery ever matters.
     _ticker = Timer.periodic(const Duration(milliseconds: 200), (_) => setState(_checkPomodoro));
+    _batterySub = batteryChannel.receiveBroadcastStream().listen(
+      (e) {
+        final m = e as Map;
+        setState(() => _battery = (level: m['level'] as int, charging: m['charging'] as bool));
+      },
+      onError: (Object _) {}, // no battery info -> badge just stays hidden
+    );
   }
 
   @override
   void dispose() {
     _ticker.cancel();
+    _batterySub?.cancel();
     _pages.dispose();
     super.dispose();
   }
@@ -184,10 +214,27 @@ class _HomeState extends State<Home> {
                       header('POMODORO'),
                       stepper('Focus time', 'focus', _focusMin, 120),
                       stepper('Break time', 'break', _breakMin, 60),
+                      header('FONT'),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Wrap(spacing: 8, runSpacing: 8, children: [
+                          for (final (i, f) in fonts.indexed)
+                            ChoiceChip(
+                              tooltip: f.name,
+                              showCheckmark: false,
+                              selected: f == _font,
+                              selectedColor: _accent.withValues(alpha: 0.25),
+                              side: BorderSide(color: f == _font ? _accent : const Color(0xFF555555)),
+                              label: Text('12:34', style: _digitStyle(f, 20)),
+                              onSelected: (_) => update(() => _p.setInt('font', i)),
+                            ),
+                        ]),
+                      ),
                       header('CLOCK'),
                       toggle('24 Hour', 'h24', _h24),
                       toggle('Show date', 'date', _showDate),
                       toggle('Show seconds', 'sec', _showSec),
+                      toggle('Show battery', 'battery', _showBattery),
                     ]),
                   ),
                 ),
@@ -201,6 +248,7 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final th = _th;
+    final font = _font;
     return Scaffold(
       backgroundColor: th.bg,
       body: GestureDetector(
@@ -211,7 +259,7 @@ class _HomeState extends State<Home> {
             controller: _pages,
             onPageChanged: (_) => HapticFeedback.selectionClick(),
             children: [
-              for (final (i, page) in [_stopwatch(th), _clock(now, th), _pomodoro(th)].indexed)
+              for (final (i, page) in [_stopwatch(th, font), _clock(now, th, font), _pomodoro(th, font)].indexed)
                 AnimatedBuilder(
                   animation: _pages,
                   // Subtle fade + scale as a page slides away from center.
@@ -248,23 +296,26 @@ class _HomeState extends State<Home> {
 
   double get _page => _pages.hasClients && _pages.position.haveDimensions ? _pages.page! : 1.0;
 
-  Widget _clock(DateTime now, ClockTheme th) {
+  Widget _clock(DateTime now, ClockTheme th, ClockFont font) {
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     final h = _h24 ? now.hour.toString().padLeft(2, '0') : '${now.hour % 12 == 0 ? 12 : now.hour % 12}';
     return _Face(
       th: th,
+      font: font,
       title: _showDate ? '${now.month}  /  ${now.day}  /  ${days[now.weekday - 1]}' : '',
       left: h,
       right: _two(now.minute),
       corner: _h24 ? null : (now.hour < 12 ? 'AM' : 'PM'),
       seconds: _showSec ? _two(now.second) : null,
+      battery: _showBattery ? _battery : null,
     );
   }
 
-  Widget _pomodoro(ClockTheme th) {
+  Widget _pomodoro(ClockTheme th, ClockFont font) {
     final s = (_pomRemaining.inMilliseconds / 1000).ceil().clamp(0, 1 << 30);
     return _Face(
       th: th,
+      font: font,
       title: _pomBreak ? 'BREAK' : 'POMODORO',
       left: _two(s ~/ 60),
       right: _two(s % 60),
@@ -276,10 +327,11 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Widget _stopwatch(ClockTheme th) {
+  Widget _stopwatch(ClockTheme th, ClockFont font) {
     final s = _sw.elapsed.inSeconds;
     return _Face(
       th: th,
+      font: font,
       title: 'STOPWATCH',
       left: _two(s ~/ 60), // ponytail: minutes keep counting past 99 (3 digits); hours card if anyone runs it that long
       right: _two(s % 60),
@@ -293,6 +345,19 @@ class _HomeState extends State<Home> {
 }
 
 String _two(int n) => n.toString().padLeft(2, '0');
+
+TextStyle _digitStyle(ClockFont f, double size) => TextStyle(
+      fontFamily: f.family,
+      fontSize: size,
+      height: 1,
+      // Only the system font has real weights; the bundled ones are single-weight (no faux bold).
+      fontWeight: f.family == null ? FontWeight.w700 : null,
+    );
+
+const _batteryBars = [
+  Icons.battery_0_bar, Icons.battery_1_bar, Icons.battery_2_bar, Icons.battery_3_bar,
+  Icons.battery_4_bar, Icons.battery_5_bar, Icons.battery_6_bar, Icons.battery_full,
+];
 
 /// Mini "9 41" preview of a theme for the settings list.
 class _ThemeSwatch extends StatelessWidget {
@@ -341,8 +406,20 @@ class _ThemeSwatch extends StatelessWidget {
 
 /// Title on top, two big flip cards, optional AM/PM, seconds chip and side buttons.
 class _Face extends StatelessWidget {
-  const _Face({required this.th, required this.title, required this.left, required this.right, this.corner, this.seconds, this.buttons});
+  const _Face({
+    required this.th,
+    required this.font,
+    required this.title,
+    required this.left,
+    required this.right,
+    this.corner,
+    this.seconds,
+    this.battery,
+    this.buttons,
+  });
   final ClockTheme th;
+  final ClockFont font;
+  final Battery? battery;
   final String title, left, right;
   final String? corner, seconds;
   final List<Widget>? buttons;
@@ -354,12 +431,21 @@ class _Face extends StatelessWidget {
         final labelStyle = TextStyle(color: th.label, fontSize: side * 0.065, fontWeight: FontWeight.w800, letterSpacing: 1.5);
         final rail = SizedBox(width: 90, child: buttons == null ? null : Column(mainAxisSize: MainAxisSize.min, children: buttons!));
         return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          SizedBox(height: side * 0.12, child: Center(child: Text(title, style: labelStyle))),
+          SizedBox(
+            height: side * 0.12,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text(title, style: labelStyle),
+              if (battery case final b?) ...[
+                if (title.isNotEmpty) Text('  /  ', style: labelStyle),
+                _batteryIcon(b, labelStyle),
+              ],
+            ]),
+          ),
           SizedBox(height: side * 0.02),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             const SizedBox(width: 90),
             Stack(children: [
-              FlipCard(text: left, size: side, th: th),
+              FlipCard(text: left, size: side, th: th, font: font),
               if (corner != null)
                 Positioned(
                   left: side * 0.04,
@@ -369,14 +455,27 @@ class _Face extends StatelessWidget {
             ]),
             SizedBox(width: gap),
             Stack(clipBehavior: Clip.none, children: [
-              FlipCard(text: right, size: side, th: th),
+              FlipCard(text: right, size: side, th: th, font: font),
               if (seconds != null)
-                Positioned(right: -side * 0.04, bottom: -side * 0.04, child: FlipCard(text: seconds!, size: side * 0.2, th: th, small: true)),
+                Positioned(right: -side * 0.04, bottom: -side * 0.04, child: FlipCard(text: seconds!, size: side * 0.2, th: th, font: font, small: true)),
             ]),
             rail,
           ]),
         ]);
       });
+
+  Widget _batteryIcon(Battery b, TextStyle style) {
+    final color = b.charging ? _green : (b.level <= 15 ? const Color(0xFFFF5A52) : style.color);
+    final icon = b.charging ? Icons.battery_charging_full : _batteryBars[(b.level * 7 / 100).round().clamp(0, 7)];
+    return Semantics(
+      label: 'Battery ${b.level} percent${b.charging ? ', charging' : ''}',
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        RotatedBox(quarterTurns: 1, child: Icon(icon, color: color, size: style.fontSize! * 1.4)),
+        const SizedBox(width: 4),
+        Text('${b.level}%', style: style.copyWith(color: color)),
+      ]),
+    );
+  }
 }
 
 class _RoundButton extends StatelessWidget {
@@ -409,10 +508,11 @@ class _RoundButton extends StatelessWidget {
 
 /// Split-flap card: old top half falls forward, new bottom half lands with a slight rebound.
 class FlipCard extends StatefulWidget {
-  const FlipCard({super.key, required this.text, required this.size, required this.th, this.small = false});
+  const FlipCard({super.key, required this.text, required this.size, required this.th, required this.font, this.small = false});
   final String text;
   final double size;
   final ClockTheme th;
+  final ClockFont font;
   final bool small; // the seconds chip sits a shade lighter than the big cards
 
   @override
@@ -457,9 +557,13 @@ class _FlipCardState extends State<FlipCard> with SingleTickerProviderStateMixin
           padding: EdgeInsets.symmetric(horizontal: s * 0.1),
           alignment: Alignment.center,
           child: FittedBox(
-            child: Text(
-              text,
-              style: TextStyle(fontFamily: 'Bebas', fontSize: s * 0.8, height: 1, color: th.digit, letterSpacing: s * 0.02),
+            fit: BoxFit.scaleDown, // only shrink (e.g. 3-digit stopwatch minutes), never inflate
+            child: Transform.translate(
+              offset: Offset(0, widget.font.dy * s * 0.6 * widget.font.scale),
+              child: Text(
+                text,
+                style: _digitStyle(widget.font, s * 0.6 * widget.font.scale).copyWith(color: th.digit, letterSpacing: s * 0.02),
+              ),
             ),
           ),
         ),
