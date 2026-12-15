@@ -90,6 +90,16 @@ fun openClock(ctx: Context) {
 }
 
 /**
+ * Apps an SOS pause leaves open: whichever phone app is the default, the common dialers, and
+ * contacts (to pick who to call). Anything else ends the pause (see [Sos]).
+ */
+fun phoneApps(ctx: Context): Set<String> = buildSet {
+    runCatching { ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()?.let(::add)
+    addAll(listOf("com.google.android.dialer", "com.android.dialer", "com.google.android.contacts", "com.android.contacts"))
+    addAll(alwaysAllowed(ctx))
+}
+
+/**
  * Apps the guard leaves alone outside calls. The phone app itself is not on the list, so
  * outgoing calls are blocked (decision 4); the SOS button pauses the guard for emergencies.
  */

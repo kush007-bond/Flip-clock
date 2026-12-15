@@ -94,9 +94,23 @@ class SessionService : Service() {
         val top = fg.top()
         val paused = store.guardPausedUntil
         if (paused > now) {
-            // SOS: stays off while the dialer is in front, then 10 more minutes.
-            if (top != null && top != packageName) store.guardPausedUntil = maxOf(paused, now + SOS_PAUSE_MS)
+            // SOS: off while the phone app is in front (and 10 minutes after its last use, so it
+            // can be reopened); leaving it for any other app ends the pause at once.
             pausedBefore = true
+            when (Sos.step(top, packageName, phoneApps(this))) {
+                Sos.Step.EXTEND -> {
+                    strikes = 0
+                    store.guardPausedUntil = maxOf(paused, now + SOS_PAUSE_MS)
+                }
+                Sos.Step.KEEP -> strikes = 0
+                // Same two-tick grace as below, so the switch into a call isn't caught mid-way.
+                Sos.Step.END -> if (++strikes >= 2) {
+                    strikes = 0
+                    store.guardPausedUntil = 0
+                    pausedBefore = false
+                    openClock(this)
+                }
+            }
             return
         }
         if (pausedBefore) {

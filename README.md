@@ -10,7 +10,7 @@ It ends by itself at the end time.
 
 - Calls: phone and app calls (WhatsApp and the like) still ring and can be answered. The app steps aside for the whole call
   and comes back 2 seconds after it ends. Outgoing calls are blocked during a session, except emergency calls through the
-  SOS button (opens the dialer with 112 and pauses the guard for 10 minutes).
+  SOS button (opens the dialer with 112; the guard stays off while the phone app is in use, and leaving it for any other app brings the clock straight back).
 - Do Not Disturb turns on for the session (calls from anyone still ring) and goes back to your own setting afterwards.
 - Leaving early: hold for 5 seconds, type the sentence shown, then wait 30 seconds. Each early exit is logged.
 - Sessions longer than 8 hours are cut at 8 hours. Overlapping sessions merge into one. A running session can be made
