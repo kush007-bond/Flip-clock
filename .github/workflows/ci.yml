@@ -26,10 +26,15 @@ jobs:
       - run: flutter build apk --debug
       # Installable APK for testing on a phone (release mode, signed with the debug key).
       - run: flutter build apk --release
+      - name: Name the APK
+        run: |
+          v=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "APK_NAME=FlipClock-study-sessions-pr${{ github.event.pull_request.number || 'main' }}-v$v-android15" >> "$GITHUB_ENV"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/FlipClock-study-sessions-v$v.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: flipclock-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: ${{ env.APK_NAME }}
+          path: build/FlipClock-study-sessions-v*.apk
           retention-days: 14
       # Unit tests for the study schedule logic (android/app/src/test).
       - name: Android unit tests
