@@ -24,6 +24,13 @@ jobs:
       - run: flutter test
       # Compiles the Kotlin side and packages the app for Android.
       - run: flutter build apk --debug
+      # Installable APK for testing on a phone (release mode, signed with the debug key).
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flipclock-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
       # Unit tests for the study schedule logic (android/app/src/test).
       - name: Android unit tests
         working-directory: android
