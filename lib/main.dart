@@ -151,16 +151,44 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _st = st);
     final a = st.active;
-    // A session that just started: open on its page, with Pomodoro started fresh (decision 2).
-    if (a != null && _p.getInt('sessionHandled') != a.start.millisecondsSinceEpoch) {
+    final isNew = a != null && _p.getInt('sessionHandled') != a.start.millisecondsSinceEpoch;
+    // The session the Pomodoro was sized to is over (or another one started): the user's own Pomodoro comes back.
+    if ((a == null || isNew) && _p.getString(_pomStash) != null) {
+      setState(() => _loadPomodoro(_pomStash));
+      _p.remove(_pomStash);
+      _p.remove(_pomSessionEnd);
+      _savePomodoro();
+    }
+    // A session that just started: open on its page; Pomodoro runs one block until the session ends.
+    if (a != null && isNew) {
       _p.setInt('sessionHandled', a.start.millisecondsSinceEpoch);
       final page = a.opensOn == 'clock' ? 1 : 2;
       if (_pages.hasClients) _pages.jumpToPage(page);
       if (page == 2) {
+        // Kept paused, so it doesn't ring mid-session; focus/break settings are never touched.
+        _p.setString(_pomStash, jsonEncode({..._pomJson(), 'running': false, 'left': _pomRemaining.inMilliseconds}));
+        _p.setInt(_pomSessionEnd, a.end.millisecondsSinceEpoch);
+        final now = DateTime.now();
         setState(() {
           _pomBreak = false;
           _pomRunning = true;
-          _pomEnd = DateTime.now().add(_phaseLen);
+          _pomEnd = now.add(sessionPomodoro(a.end, now));
+        });
+        _savePomodoro();
+      }
+    }
+    // Session extended: the timer's end moves by the same amount.
+    final pinned = _p.getInt(_pomSessionEnd);
+    if (a != null && pinned != null && pinned != a.end.millisecondsSinceEpoch) {
+      final delta = Duration(milliseconds: a.end.millisecondsSinceEpoch - pinned);
+      _p.setInt(_pomSessionEnd, a.end.millisecondsSinceEpoch);
+      if (!_pomBreak) {
+        setState(() {
+          if (_pomRunning) {
+            _pomEnd = _pomEnd.add(delta);
+          } else {
+            _pomLeft += delta;
+          }
         });
         _savePomodoro();
       }
@@ -174,11 +202,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   /// Pomodoro state is saved on every change, so a killed process resumes mid-session (the end time is wall clock).
-  void _savePomodoro() => _p.setString('pom', jsonEncode({'running': _pomRunning, 'break': _pomBreak, 'end': _pomEnd.millisecondsSinceEpoch, 'left': _pomLeft.inMilliseconds}));
+  void _savePomodoro() => _p.setString('pom', jsonEncode(_pomJson()));
+  Map<String, Object> _pomJson() => {'running': _pomRunning, 'break': _pomBreak, 'end': _pomEnd.millisecondsSinceEpoch, 'left': _pomLeft.inMilliseconds};
 
-  void _loadPomodoro() {
+  /// The user's own Pomodoro while a session runs its own, and the session end that one is sized to.
+  static const _pomStash = 'pomBeforeSession', _pomSessionEnd = 'pomSessionEnd';
+
+  void _loadPomodoro([String key = 'pom']) {
     try {
-      final m = jsonDecode(_p.getString('pom') ?? '') as Map<String, dynamic>;
+      final m = jsonDecode(_p.getString(key) ?? '') as Map<String, dynamic>;
       _pomRunning = m['running'] as bool;
       _pomBreak = m['break'] as bool;
       _pomEnd = DateTime.fromMillisecondsSinceEpoch(m['end'] as int);
@@ -407,13 +439,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Widget _pomodoro(ClockTheme th, ClockFont font) {
-    final s = (_pomRemaining.inMilliseconds / 1000).ceil().clamp(0, 1 << 30);
+    final t = timerDigits((_pomRemaining.inMilliseconds / 1000).ceil().clamp(0, 1 << 30));
     return _Face(
       th: th,
       font: font,
       title: _pomBreak ? 'BREAK' : 'POMODORO',
-      left: _two(s ~/ 60),
-      right: _two(s % 60),
+      left: t.left,
+      right: t.right,
+      seconds: t.seconds,
       buttons: [
         _RoundButton(th, Icons.settings_outlined, 'Settings', _openSettings),
         _RoundButton(th, Icons.stop_rounded, 'Reset', _pomReset),

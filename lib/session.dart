@@ -219,3 +219,22 @@ class SessionApi {
   Future<void> openSetting(String which) => _call('openSetting', which);
   Future<void> requestPermission(String which) => _call('requestPermission', which);
 }
+
+/// The Pomodoro a study session runs: one focus block lasting until the session ends.
+/// Remaining time, not the planned length, so a late start, an app restart, a reboot or a
+/// relaunch by the focus guard still ends exactly at the session end. Never negative.
+Duration sessionPomodoro(DateTime end, DateTime now) {
+  final d = end.difference(now);
+  return d.isNegative ? Duration.zero : d;
+}
+
+/// Countdown digits for the flip cards: MM:SS under an hour, H:MM with SS on the seconds chip from an hour up.
+({String left, String right, String? seconds}) timerDigits(int s) => s < 3600
+    ? (left: _two(s ~/ 60), right: _two(s % 60), seconds: null)
+    : (left: '${s ~/ 3600}', right: _two(s % 3600 ~/ 60), seconds: _two(s % 60));
+
+/// "30:00", "2:00:00".
+String fmtTimer(Duration d) {
+  final t = timerDigits(d.inSeconds);
+  return t.seconds == null ? '${t.left}:${t.right}' : '${t.left}:${t.right}:${t.seconds}';
+}

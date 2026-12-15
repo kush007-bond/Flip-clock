@@ -252,6 +252,14 @@ class _SessionEditorState extends State<SessionEditor> {
                   ),
                 ],
               ),
+              if (s.opensOn == 'pomodoro')
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Pomodoro runs for the whole session (${fmtTimer(Duration(minutes: mins))}) and ends with it.',
+                    style: const TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ),
               if (s.weekly && next != null)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,

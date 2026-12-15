@@ -47,11 +47,11 @@ void main() {
 
   tearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
 
-  Future<void> start(WidgetTester tester) async {
+  Future<void> start(WidgetTester tester, [Map<String, Object> prefs = const {}]) async {
     tester.view.physicalSize = const Size(1600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues(prefs);
     await tester.pumpWidget(FlipClockApp(prefs: await SharedPreferences.getInstance()));
     await settle(tester);
   }
@@ -79,6 +79,43 @@ void main() {
     await settle(tester);
     expect(find.textContaining('STUDYING UNTIL'), findsNothing);
     expect(native.calls.where((c) => c.method == 'setBrightness').last.arguments, isNull);
+  });
+
+  testWidgets('a 2 h session opens a 2:00:00 Pomodoro, running; the user\'s own Pomodoro comes back after', (tester) async {
+    final now = DateTime.now();
+    native.state = {
+      ...native.state,
+      'active': {'start': now.millisecondsSinceEpoch, 'end': now.add(const Duration(hours: 2)).millisecondsSinceEpoch, 'opensOn': 'pomodoro', 'label': ''},
+    };
+    await start(tester, {'focus': 40});
+
+    int shown() {
+      final t = [for (final c in tester.widgetList<FlipCard>(find.byType(FlipCard))) int.parse(c.text)];
+      return t.length == 3 ? t[0] * 3600 + t[1] * 60 + t[2] : t[0] * 60 + t[1];
+    }
+
+    expect(find.text('POMODORO'), findsOneWidget);
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget); // running
+    expect(shown(), inInclusiveRange(2 * 3600 - 5, 2 * 3600)); // about 2:00:00
+    expect(find.text('2'), findsWidgets); // hours card (each flip card draws both halves)
+
+    // Extended by 30 min: the running timer follows the new end.
+    native.state = {
+      ...native.state,
+      'active': {...native.state['active']! as Map, 'end': now.add(const Duration(hours: 2, minutes: 30)).millisecondsSinceEpoch},
+    };
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(const MethodCall('changed')), (_) {});
+    await settle(tester);
+    expect(shown(), inInclusiveRange(2 * 3600 + 30 * 60 - 5, 2 * 3600 + 30 * 60));
+
+    // Session over: the user's own 40 min Pomodoro is back, paused, settings untouched.
+    native.state = {...native.state, 'active': null};
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(const MethodCall('changed')), (_) {});
+    await settle(tester);
+    expect(shown(), 40 * 60);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt('focus'), 40);
   });
 
   testWidgets('add study hours from settings', (tester) async {
