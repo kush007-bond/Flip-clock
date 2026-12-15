@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'session.dart';
+import 'study_ui.dart';
 
 const _bg = Colors.black;
 const _card = Color(0xFF202020);
@@ -19,26 +23,28 @@ Future<void> main() async {
 }
 
 class FlipClockApp extends StatelessWidget {
-  const FlipClockApp({super.key, required this.prefs});
+  const FlipClockApp({super.key, required this.prefs, this.session});
   final SharedPreferences prefs;
+  final SessionApi? session;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: _bg),
-        home: Home(prefs: prefs),
+        home: Home(prefs: prefs, session: session ?? SessionApi()),
       );
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key, required this.prefs});
+  const Home({super.key, required this.prefs, required this.session});
   final SharedPreferences prefs;
+  final SessionApi session;
 
   @override
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   // Pages: 0 stopwatch (left), 1 clock (center), 2 pomodoro (right).
   final _pages = PageController(initialPage: 1);
   late final Timer _ticker;
@@ -47,6 +53,10 @@ class _HomeState extends State<Home> {
   bool _pomRunning = false, _pomBreak = false;
   DateTime _pomEnd = DateTime.now();
   late Duration _pomLeft = _phaseLen; // only read while paused
+
+  SessionStatus _st = const SessionStatus();
+  DateTime _lastRefresh = DateTime(0);
+  double? _brightness;
 
   SharedPreferences get _p => widget.prefs;
   bool get _h24 => _p.getBool('h24') ?? false;
@@ -57,24 +67,87 @@ class _HomeState extends State<Home> {
   Duration get _phaseLen => Duration(minutes: _pomBreak ? _breakMin : _focusMin);
   Duration get _pomRemaining => _pomRunning ? _pomEnd.difference(DateTime.now()) : _pomLeft;
 
+  SessionApi get _api => widget.session;
+
   @override
   void initState() {
     super.initState();
+    _loadPomodoro();
     // ponytail: one 200ms ticker drives all three pages; per-page timers if battery ever matters.
-    _ticker = Timer.periodic(const Duration(milliseconds: 200), (_) => setState(_checkPomodoro));
+    _ticker = Timer.periodic(const Duration(milliseconds: 200), (_) => setState(_onTick));
+    WidgetsBinding.instance.addObserver(this);
+    _api.onChanged(_refresh);
+    _refresh();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker.cancel();
     _pages.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  void _onTick() {
+    _checkPomodoro();
+    final a = _st.active;
+    if (a == null) return;
+    // While a session runs, re-read state once it should have ended, and every 30 s for the battery level.
+    final since = DateTime.now().difference(_lastRefresh).inSeconds;
+    if (since >= (DateTime.now().isAfter(a.end) ? 2 : 30)) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    _lastRefresh = DateTime.now();
+    final st = await _api.status();
+    if (!mounted) return;
+    setState(() => _st = st);
+    final a = st.active;
+    // A session that just started: open on its page, with Pomodoro started fresh (decision 2).
+    if (a != null && _p.getInt('sessionHandled') != a.start.millisecondsSinceEpoch) {
+      _p.setInt('sessionHandled', a.start.millisecondsSinceEpoch);
+      final page = a.opensOn == 'clock' ? 1 : 2;
+      if (_pages.hasClients) _pages.jumpToPage(page);
+      if (page == 2) {
+        setState(() {
+          _pomBreak = false;
+          _pomRunning = true;
+          _pomEnd = DateTime.now().add(_phaseLen);
+        });
+        _savePomodoro();
+      }
+    }
+    // The g35 has an LCD: lower the brightness during sessions, more on low battery.
+    final b = a == null ? null : (st.lowBattery ? 0.12 : 0.35);
+    if (b != _brightness) {
+      _brightness = b;
+      _api.setBrightness(b);
+    }
+  }
+
+  /// Pomodoro state is saved on every change, so a killed process resumes mid-session (the end time is wall clock).
+  void _savePomodoro() => _p.setString('pom', jsonEncode({'running': _pomRunning, 'break': _pomBreak, 'end': _pomEnd.millisecondsSinceEpoch, 'left': _pomLeft.inMilliseconds}));
+
+  void _loadPomodoro() {
+    try {
+      final m = jsonDecode(_p.getString('pom') ?? '') as Map<String, dynamic>;
+      _pomRunning = m['running'] as bool;
+      _pomBreak = m['break'] as bool;
+      _pomEnd = DateTime.fromMillisecondsSinceEpoch(m['end'] as int);
+      _pomLeft = Duration(milliseconds: m['left'] as int);
+    } catch (_) {} // nothing saved yet
   }
 
   void _checkPomodoro() {
     if (!_pomRunning || _pomRemaining > Duration.zero) return;
     _pomBreak = !_pomBreak;
     _pomEnd = DateTime.now().add(_phaseLen);
+    _savePomodoro();
     HapticFeedback.vibrate();
     SystemSound.play(SystemSoundType.alert);
   }
@@ -86,12 +159,14 @@ class _HomeState extends State<Home> {
           _pomEnd = DateTime.now().add(_pomLeft);
         }
         _pomRunning = !_pomRunning;
+        _savePomodoro();
       });
 
   void _pomReset() => setState(() {
         _pomRunning = false;
         _pomBreak = false;
         _pomLeft = _phaseLen;
+        _savePomodoro();
       });
 
   void _swToggle() => setState(() => _sw.isRunning ? _sw.stop() : _sw.start());
@@ -104,6 +179,11 @@ class _HomeState extends State<Home> {
           void update(VoidCallback f) {
             setState(f);
             setD(() {});
+          }
+
+          Future<void> refreshDialog() async {
+            await _refresh();
+            if (context.mounted) setD(() {});
           }
 
           Widget toggle(String title, String key, bool value) => SwitchListTile(
@@ -149,6 +229,8 @@ class _HomeState extends State<Home> {
                   header('POMODORO'),
                   stepper('Focus time', 'focus', _focusMin, 120),
                   stepper('Break time', 'break', _breakMin, 60),
+                  header('STUDY HOURS'),
+                  StudyHoursSection(api: _api, status: _st, h24: _h24, refresh: refreshDialog),
                 ]),
               ),
             ),
@@ -159,32 +241,43 @@ class _HomeState extends State<Home> {
   void _setMinutes(String key, int v) {
     _p.setInt(key, v);
     if (!_pomRunning) _pomLeft = _phaseLen; // paused/idle timer picks up the new length
+    _savePomodoro();
   }
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
+    final active = _st.active;
     return Scaffold(
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _openSettings,
-        child: PageView(
-          controller: _pages,
-          children: [
-            for (final (i, page) in [_stopwatch(), _clock(now), _pomodoro()].indexed)
-              AnimatedBuilder(
-                animation: _pages,
-                // Subtle fade + scale as a page slides away from center.
-                builder: (_, child) {
-                  final p = _pages.hasClients && _pages.position.haveDimensions ? _pages.page! : 1.0;
-                  final d = (p - i).abs().clamp(0.0, 1.0);
-                  return Opacity(opacity: 1 - d * 0.6, child: Transform.scale(scale: 1 - d * 0.08, child: child));
-                },
-                child: page,
-              ),
-          ],
+      body: Stack(children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _openSettings,
+          child: PageView(
+            controller: _pages,
+            children: [
+              for (final (i, page) in [_stopwatch(), _clock(now), _pomodoro()].indexed)
+                AnimatedBuilder(
+                  animation: _pages,
+                  // Subtle fade + scale as a page slides away from center.
+                  builder: (_, child) {
+                    final p = _pages.hasClients && _pages.position.haveDimensions ? _pages.page! : 1.0;
+                    final d = (p - i).abs().clamp(0.0, 1.0);
+                    return Opacity(opacity: 1 - d * 0.6, child: Transform.scale(scale: 1 - d * 0.08, child: child));
+                  },
+                  child: page,
+                ),
+            ],
+          ),
         ),
-      ),
+        if (active != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SessionBar(active: active, h24: _h24, lowBattery: _st.lowBattery, onSos: _api.sos),
+          ),
+      ]),
     );
   }
 
